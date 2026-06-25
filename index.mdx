@@ -1,0 +1,36 @@
+---
+title: 'Ruma documentation'
+description: 'Benefits investigation, prior authorization, and appeals automation for infusion clinics.'
+---
+
+Ruma automates the prior authorization lifecycle for rheumatology and infusion
+clinics — from benefits investigation through packet generation, submission, and
+appeals. Use the product through the web app, or integrate it into your own
+systems with the Partner API.
+
+## Where to start
+
+<CardGroup cols={2}>
+  <Card title="Getting started" icon="rocket" href="/getting-started">
+    Sign up, get an API key, and make your first call.
+  </Card>
+  <Card title="Prior-auth workflow" icon="route" href="/guides/prior-auth-workflow">
+    How a case moves from import to a final decision.
+  </Card>
+  <Card title="API reference" icon="code" href="/api-reference">
+    Every Partner API endpoint, generated from the OpenAPI spec.
+  </Card>
+  <Card title="Open the app" icon="arrow-up-right-from-square" href="https://app.rumacare.com">
+    Run prior auths in the Ruma web app.
+  </Card>
+</CardGroup>
+
+## What you can do with the API
+
+- **Run benefits investigations** — check coverage for a patient, medication, and payer.
+- **Generate PA packets** — produce a payer-ready prior authorization packet from clinical documents.
+- **Submit and track** — submit a packet to the payer and poll it through review.
+- **Generate appeals** — build an appeal for a denied submission.
+
+All long-running operations are asynchronous: the API accepts the request, returns
+a case `id` and `status`, and you poll `GET /{resource}/{id}` for progress.

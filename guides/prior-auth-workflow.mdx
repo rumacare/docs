@@ -1,0 +1,76 @@
+---
+title: 'Prior-auth workflow'
+description: 'How a case moves from import to a final decision, and how the API maps to each stage.'
+---
+
+A prior authorization in Ruma moves through five stages. The web app shows these
+as a timeline; the Partner API exposes each as a resource you create and poll.
+Stages can backtrack — a payer asking for more information sends a case back to
+an earlier stage.
+
+## The five stages
+
+<Steps>
+  <Step title="Import">
+    The case is created from patient, provider, medication, and clinical documents. Via the API:
+    create a [patient](/api-reference) and [provider](/api-reference), then upload
+    [documents](/api-reference) (chart notes, labs, imaging).
+  </Step>
+  <Step title="Benefits investigation">
+    Ruma checks coverage for the patient, medication, and payer, and discovers the payer's PA
+    requirements. Via the API: `POST /benefits-investigations`, then poll `GET
+    /benefits-investigations/{id}` until it completes.
+  </Step>
+  <Step title="PA submission">
+    Ruma generates a payer-ready packet, a coordinator reviews it, and it is submitted to the payer
+    (form fill, fax, or portal). Via the API: `POST /pa-packets` to generate, then `POST
+    /pa-submissions` to submit. Submission requires an `Idempotency-Key`.
+  </Step>
+  <Step title="Handling insurer follow-ups">
+    Ruma tracks the case through payer review and manages additional requests. If the payer denies,
+    generate an appeal: `POST /appeals`, then `POST /appeals/{id}/submit`. Poll the submission for
+    status changes.
+  </Step>
+  <Step title="Completion summary">
+    The case reaches a final disposition — approved, denied, or cancelled.
+  </Step>
+</Steps>
+
+## End-to-end with the API
+
+```
+patient (pat_)  +  provider (prv_)  +  documents (doc_)
+        │
+        ▼
+benefits investigation (bi_)        # POST /benefits-investigations → poll
+        │
+        ▼
+PA packet (pap_)                    # POST /pa-packets → poll
+        │
+        ▼
+PA submission (pas_)                # POST /pa-submissions (Idempotency-Key required) → poll
+        │
+        ├── approved → done
+        └── denied → appeal (apl_)  # POST /appeals → POST /appeals/{id}/submit → poll
+```
+
+The packet, submission, and appeal all reference the same underlying case, which
+is why their IDs (`pap_`, `pas_`, `apl_`) map to one prior authorization.
+
+## Submission statuses
+
+When you poll a submission, `status` reflects where the case sits with the payer:
+
+| Status                | Meaning                                      |
+| --------------------- | -------------------------------------------- |
+| `SUBMITTED`           | Sent to the payer, awaiting acknowledgement. |
+| `PENDING_REVIEW`      | Under payer review.                          |
+| `NEEDS_MORE_INFO`     | Payer requested additional information.      |
+| `APPROVED`            | Authorization granted.                       |
+| `DENIED`              | Authorization denied — eligible for appeal.  |
+| `UNDER APPEAL REVIEW` | Appeal submitted and under review.           |
+| `NO_PA_REQUIRED`      | Payer does not require a PA for this case.   |
+| `CANCELLED`           | Case cancelled before a decision.            |
+
+Treat unknown status values as non-terminal and keep polling — new values may be
+added under `v1`.

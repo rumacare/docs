@@ -1,0 +1,103 @@
+---
+title: 'Getting started'
+description: 'Sign up, get an API key, and make your first Partner API call.'
+---
+
+## 1. Get access
+
+New clinics onboard through the Ruma web app:
+
+1. Go to [app.rumacare.com](https://app.rumacare.com) and start onboarding.
+2. Confirm your organization (looked up against the NPPES NPI registry).
+3. Sign the Business Associate Agreement (BAA) — required before any PHI flows.
+4. Add your practice details, providers, and team members.
+
+Partner API access is provisioned per organization. Once your org is set up,
+ask your Ruma contact to issue API keys. Keys are scoped to an environment —
+**sandbox** (synthetic data only) or **production** (real PHI).
+
+<Warning>
+  API keys grant access to PHI. Keep them server-side. Never expose a key in a browser, mobile app,
+  URL, or query parameter.
+</Warning>
+
+## 2. Authenticate
+
+Every request needs a bearer token in the `Authorization` header.
+
+```bash
+curl https://api.sandbox.ruma.health/v1/patients \
+  -H "Authorization: Bearer $RUMA_API_KEY"
+```
+
+| Environment | Base URL                             |
+| ----------- | ------------------------------------ |
+| Sandbox     | `https://api.sandbox.ruma.health/v1` |
+| Production  | `https://api.ruma.health/v1`         |
+
+Start in sandbox — it accepts only synthetic data, so you can integrate without
+touching PHI.
+
+## 3. Make your first call
+
+Create a patient, then start a benefits investigation for them.
+
+```bash
+# Create a patient
+curl -X POST https://api.sandbox.ruma.health/v1/patients \
+  -H "Authorization: Bearer $RUMA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{
+    "first_name": "Test",
+    "last_name": "Patient",
+    "date_of_birth": "1980-01-01"
+  }'
+```
+
+The response includes a patient `id` (prefixed `pat_`). Use it to kick off a
+benefits investigation:
+
+```bash
+curl -X POST https://api.sandbox.ruma.health/v1/benefits-investigations \
+  -H "Authorization: Bearer $RUMA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{
+    "patient_id": "pat_...",
+    "medication": "...",
+    "payer_id": "..."
+  }'
+```
+
+## Core conventions
+
+<AccordionGroup>
+  <Accordion title="Asynchronous, poll-based">
+    Benefits checks, PA generation, submissions, and appeals run asynchronously. The API returns
+    `202 Accepted` with a case `id` and current `status`, then progresses in the background. Poll
+    `GET /{resource}/{id}` to observe progress. Webhook delivery is on the roadmap; until then,
+    polling is the supported mechanism.
+  </Accordion>
+  <Accordion title="Idempotency">
+    All `POST` endpoints accept an `Idempotency-Key` header (we suggest a UUID); submissions require
+    it. A retry with the same key and body within 24 hours returns the original response. The same
+    key with a different body returns `409 idempotency_mismatch`.
+  </Accordion>
+  <Accordion title="Pagination">
+    List endpoints are cursor-paginated. Pass `limit` (1–100, default 25) and follow `next_cursor`
+    from each response via the `cursor` query parameter.
+  </Accordion>
+  <Accordion title="Resource IDs">
+    IDs are prefixed by type: `pat_` (patient), `prv_` (provider), `doc_` (document), `bi_`
+    (benefits investigation), `pap_` (PA packet), `pas_` (PA submission), `apl_` (appeal). A packet,
+    its submission, and any appeal share the same underlying case.
+  </Accordion>
+  <Accordion title="Versioning">
+    This is `v1`. Breaking changes ship under a new major version path. Additive changes (new
+    optional fields, new enum values) may ship to `v1` without notice — always ignore unknown
+    fields.
+  </Accordion>
+</AccordionGroup>
+
+Next: see how a case moves end to end in the [prior-auth workflow guide](/guides/prior-auth-workflow).

@@ -1,0 +1,1304 @@
+openapi: 3.1.0
+
+info:
+  title: Ruma Public API
+  version: 1.0.0
+  summary: Benefits investigation, prior authorization, and appeals automation for infusion clinics.
+  description: |
+    The Ruma API lets partners run benefits investigations, generate and submit prior
+    authorization packets, track submissions through payer review, and generate appeals
+    for denied cases.
+
+    ## Async model
+    Long-running operations (benefits checks, PA generation, submissions, appeals) accept
+    the request synchronously, return `202 Accepted` with a case `id` and current `status`,
+    and progress asynchronously. Partners observe progress by polling `GET /{resource}/{id}`.
+    Webhook-based event delivery is on the roadmap; until it ships, polling is the only
+    supported mechanism.
+
+    ## Authentication
+    All requests require a bearer token in the `Authorization` header. API keys are
+    issued per partner organization and are scoped to the environment they belong to
+    (test or live). Keep keys server-side — they grant access to PHI.
+
+    ## Idempotency
+    All `POST` endpoints that create resources or trigger side effects accept an
+    `Idempotency-Key` header. Submissions require it. Retries with the same key and
+    same body within 24 hours return the original response. Retries with the same key
+    and a different body return `409 idempotency_mismatch`.
+
+    ## Versioning
+    This spec describes `v1`. Breaking changes will be released under a new major
+    version path (`/v2`). Additive changes (new optional fields, new enum values with
+    documented fallbacks) may ship to `v1` without notice — clients must ignore unknown
+    fields.
+
+    ## PHI handling
+    Request and response bodies contain PHI. This API is served over TLS 1.2+, logged
+    with PHI scrubbing, and covered under the partner BAA. Never include PHI in URLs
+    or query parameters.
+
+servers:
+  - url: https://api.ruma.health/v1
+    description: Production
+  - url: https://api.sandbox.ruma.health/v1
+    description: Sandbox (synthetic data only)
+
+security:
+  - ApiKeyAuth: []
+
+tags:
+  - name: Patients
+    description: Patients are created and referenced by ID on downstream calls.
+  - name: Providers
+    description: Prescribing providers. Pre-created and referenced by ID.
+  - name: Documents
+    description: Clinical documents (chart notes, labs, imaging, denial letters) attached to cases.
+  - name: Benefits investigations
+    description: Real-time benefits checks for a patient + medication + payer.
+  - name: PA packets
+    description: Generated prior authorization packets, ready for review and submission.
+  - name: PA submissions
+    description: Submitted prior authorizations tracked through payer review.
+  - name: Appeals
+    description: Appeals generated for denied PA submissions.
+
+paths:
+  # ---------------------------------------------------------------------------
+  # Patients
+  # ---------------------------------------------------------------------------
+  /patients:
+    post:
+      tags: [Patients]
+      summary: Create a patient
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PatientCreate' }
+      responses:
+        '201':
+          description: Patient created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Patient' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+    get:
+      tags: [Patients]
+      summary: List patients
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: external_id
+          in: query
+          description: Filter to a patient you created with a specific `external_id`.
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CursorPage'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/Patient' }
+
+  /patients/{id}:
+    parameters:
+      - $ref: '#/components/parameters/PatientId'
+    get:
+      tags: [Patients]
+      summary: Retrieve a patient
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Patient' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Patients]
+      summary: Update a patient
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PatientUpdate' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Patient' }
+    delete:
+      tags: [Patients]
+      summary: Delete a patient
+      description: Soft-deletes the patient. Cases remain but can no longer be modified.
+      responses:
+        '204': { description: Deleted }
+
+  # ---------------------------------------------------------------------------
+  # Providers
+  # ---------------------------------------------------------------------------
+  /providers:
+    post:
+      tags: [Providers]
+      summary: Create a provider
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProviderCreate' }
+      responses:
+        '201':
+          description: Provider created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Provider' }
+    get:
+      tags: [Providers]
+      summary: List providers
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: npi
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CursorPage'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/Provider' }
+
+  /providers/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ProviderId'
+    get:
+      tags: [Providers]
+      summary: Retrieve a provider
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Provider' }
+    patch:
+      tags: [Providers]
+      summary: Update a provider
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProviderUpdate' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Provider' }
+    delete:
+      tags: [Providers]
+      summary: Delete a provider
+      responses:
+        '204': { description: Deleted }
+
+  # ---------------------------------------------------------------------------
+  # Documents
+  # ---------------------------------------------------------------------------
+  /documents:
+    post:
+      tags: [Documents]
+      summary: Upload a document
+      description: |
+        Uploads a clinical document. Optionally assigns it to a case at upload time.
+        Unassigned documents can be attached later with `POST /documents/{id}/assign`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, patient_id, document_type]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                patient_id:
+                  type: string
+                  example: pat_01HN8ZWAX9Q2EJMZK0C3RDYV6R
+                document_type:
+                  $ref: '#/components/schemas/DocumentType'
+                case_id:
+                  type: string
+                  description: Optional — attach to a PA packet, submission, or appeal at upload time.
+                case_type:
+                  $ref: '#/components/schemas/CaseType'
+                metadata:
+                  type: object
+                  additionalProperties: { type: string }
+      responses:
+        '201':
+          description: Document uploaded
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Document' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '413':
+          description: File too large (max 50 MB)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    get:
+      tags: [Documents]
+      summary: List documents
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: patient_id
+          in: query
+          schema: { type: string }
+        - name: case_id
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CursorPage'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/Document' }
+
+  /documents/{id}:
+    parameters:
+      - $ref: '#/components/parameters/DocumentId'
+    get:
+      tags: [Documents]
+      summary: Retrieve a document
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Document' }
+    patch:
+      tags: [Documents]
+      summary: Update document metadata
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                document_type: { $ref: '#/components/schemas/DocumentType' }
+                metadata:
+                  type: object
+                  additionalProperties: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Document' }
+    delete:
+      tags: [Documents]
+      summary: Delete a document
+      responses:
+        '204': { description: Deleted }
+
+  /documents/{id}/assign:
+    parameters:
+      - $ref: '#/components/parameters/DocumentId'
+    post:
+      tags: [Documents]
+      summary: Assign or reassign a document to a case
+      description: |
+        Assigns an existing document to a case, or moves it from one case to another.
+        Idempotent by `(document_id, case_id)` — calling twice with the same target is a no-op.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [case_id, case_type]
+              properties:
+                case_id: { type: string }
+                case_type: { $ref: '#/components/schemas/CaseType' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Document' }
+
+  /documents/{id}/download:
+    parameters:
+      - $ref: '#/components/parameters/DocumentId'
+    get:
+      tags: [Documents]
+      summary: Get a time-limited download URL
+      description: Returns a presigned URL valid for 5 minutes.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url: { type: string, format: uri }
+                  expires_at: { type: string, format: date-time }
+
+  # ---------------------------------------------------------------------------
+  # Benefits investigations
+  # ---------------------------------------------------------------------------
+  /benefits-investigations:
+    post:
+      tags: [Benefits investigations]
+      summary: Start a benefits investigation
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BenefitsInvestigationCreate' }
+      responses:
+        '202':
+          description: Accepted — investigation queued
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BenefitsInvestigation' }
+    get:
+      tags: [Benefits investigations]
+      summary: List benefits investigations
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: patient_id
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/BenefitsInvestigationStatus' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CursorPage'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/BenefitsInvestigation' }
+
+  /benefits-investigations/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Benefits investigations]
+      summary: Retrieve a benefits investigation
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BenefitsInvestigation' }
+
+  # ---------------------------------------------------------------------------
+  # PA packets
+  # ---------------------------------------------------------------------------
+  /pa-packets:
+    post:
+      tags: [PA packets]
+      summary: Start PA packet generation
+      description: |
+        Queues generation of a prior authorization packet. The packet progresses through
+        `generating → ready` (or `needs_input`, `no_pa_required`). Poll
+        `GET /pa-packets/{id}` to observe status changes.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PAPacketCreate' }
+      responses:
+        '202':
+          description: Accepted — generation queued
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PAPacket' }
+    get:
+      tags: [PA packets]
+      summary: List PA packets
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: patient_id
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/PAPacketStatus' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CursorPage'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/PAPacket' }
+
+  /pa-packets/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [PA packets]
+      summary: Retrieve a PA packet
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PAPacket' }
+    patch:
+      tags: [PA packets]
+      summary: Update an in-progress PA packet
+      description: |
+        Only allowed when `status` is `needs_input`. Use this to provide missing clinical
+        information the packet is waiting on. Attempts to edit a `ready` or submitted
+        packet return `409 invalid_state`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PAPacketUpdate' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PAPacket' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /pa-packets/{id}/cancel:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [PA packets]
+      summary: Cancel a PA packet
+      description: Valid only in `generating`, `needs_input`, or `ready`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PAPacket' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  # ---------------------------------------------------------------------------
+  # PA submissions
+  # ---------------------------------------------------------------------------
+  /pa-submissions:
+    post:
+      tags: [PA submissions]
+      summary: Submit a PA packet to the payer
+      description: |
+        Submits a `ready` PA packet to the payer via the configured submission method
+        (fax, portal, or EDI). **`Idempotency-Key` is required** — retries without a
+        matching key return `400 idempotency_required`.
+
+        The source packet must be in `status: ready`; otherwise `409 invalid_state`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PASubmissionCreate' }
+      responses:
+        '202':
+          description: Accepted — submission queued
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PASubmission' }
+        '400':
+          description: Bad request or missing Idempotency-Key
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409': { $ref: '#/components/responses/Conflict' }
+    get:
+      tags: [PA submissions]
+      summary: List PA submissions
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: patient_id
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/PASubmissionStatus' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CursorPage'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/PASubmission' }
+
+  /pa-submissions/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [PA submissions]
+      summary: Retrieve a PA submission
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PASubmission' }
+
+  # ---------------------------------------------------------------------------
+  # Appeals
+  # ---------------------------------------------------------------------------
+  /appeals:
+    post:
+      tags: [Appeals]
+      summary: Start appeal generation
+      description: |
+        Generates an appeal packet for a denied PA submission. The source can be:
+          - a denied `pa_submission_id` (uses existing documents on the case), or
+          - a denied `pa_submission_id` plus `additional_document_ids` (adds to existing docs), or
+          - a denied `pa_submission_id` plus `document_ids` (overrides — uses only these).
+
+        Progresses through `generating → ready` (or `needs_input`).
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AppealCreate' }
+      responses:
+        '202':
+          description: Accepted — appeal generation queued
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Appeal' }
+        '409':
+          description: Source submission is not in a denied state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /appeals/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Appeals]
+      summary: Retrieve an appeal
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Appeal' }
+
+  /appeals/{id}/submit:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [Appeals]
+      summary: Submit an appeal to the payer
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      responses:
+        '202':
+          description: Accepted — appeal submission queued
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Appeal' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: API key
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        Recommended for all POST requests. Client-generated unique string (we suggest a
+        UUID). Retries with the same key and body within 24 hours return the original
+        response. Same key + different body returns `409 idempotency_mismatch`.
+      schema:
+        type: string
+        maxLength: 255
+    IdempotencyKeyRequired:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Required for this endpoint because it triggers an irreversible side effect.
+      schema:
+        type: string
+        maxLength: 255
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque pagination cursor from a previous `next_cursor`.
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
+    PatientId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    ProviderId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    DocumentId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+
+  responses:
+    BadRequest:
+      description: Bad request
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Conflict — resource is in an incompatible state
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    # ---- Shared -------------------------------------------------------------
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                - invalid_request
+                - idempotency_required
+                - idempotency_mismatch
+                - unauthorized
+                - forbidden
+                - not_found
+                - conflict
+                - invalid_state
+                - rate_limited
+                - unprocessable
+                - server_error
+            message:
+              type: string
+              description: Human-readable summary. Never contains PHI.
+            details:
+              type: object
+              description: Field-level validation errors, when applicable.
+              additionalProperties: true
+            request_id:
+              type: string
+              description: Echo this when contacting support.
+
+    CursorPage:
+      type: object
+      required: [data, has_more]
+      properties:
+        data:
+          type: array
+          items: {}
+        next_cursor:
+          type: string
+          nullable: true
+        has_more:
+          type: boolean
+
+    Money:
+      type: object
+      properties:
+        amount_cents: { type: integer, minimum: 0 }
+        currency: { type: string, default: USD, example: USD }
+
+    Address:
+      type: object
+      properties:
+        line1: { type: string }
+        line2: { type: string, nullable: true }
+        city: { type: string }
+        state: { type: string, minLength: 2, maxLength: 2, example: CA }
+        postal_code: { type: string, example: '94110' }
+        country: { type: string, default: US }
+
+    DateRange:
+      type: object
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date, nullable: true }
+
+    CaseType:
+      type: string
+      enum: [pa_packet, pa_submission, appeal]
+
+    DocumentType:
+      type: string
+      enum:
+        - chart_note
+        - lab_result
+        - imaging_report
+        - prior_therapy_log
+        - insurance_card
+        - denial_letter
+        - approval_letter
+        - prescription
+        - other
+
+    # ---- Patients -----------------------------------------------------------
+    Patient:
+      type: object
+      required: [id, first_name, last_name, dob, created_at]
+      properties:
+        id:
+          type: string
+          example: pat_01HN8ZWAX9Q2EJMZK0C3RDYV6R
+          readOnly: true
+        external_id:
+          type: string
+          nullable: true
+          description: Your system's identifier for this patient. Unique per partner.
+        first_name: { type: string }
+        last_name: { type: string }
+        middle_name: { type: string, nullable: true }
+        dob: { type: string, format: date }
+        sex:
+          type: string
+          enum: [male, female, other, unknown]
+        address: { $ref: '#/components/schemas/Address' }
+        phone: { type: string, nullable: true }
+        email: { type: string, format: email, nullable: true }
+        insurance:
+          type: array
+          items: { $ref: '#/components/schemas/PatientInsurance' }
+        created_at: { type: string, format: date-time, readOnly: true }
+        updated_at: { type: string, format: date-time, readOnly: true }
+
+    PatientCreate:
+      allOf:
+        - $ref: '#/components/schemas/Patient'
+        - type: object
+          required: [first_name, last_name, dob]
+
+    PatientUpdate:
+      type: object
+      properties:
+        first_name: { type: string }
+        last_name: { type: string }
+        middle_name: { type: string, nullable: true }
+        address: { $ref: '#/components/schemas/Address' }
+        phone: { type: string, nullable: true }
+        email: { type: string, format: email, nullable: true }
+        insurance:
+          type: array
+          items: { $ref: '#/components/schemas/PatientInsurance' }
+
+    PatientInsurance:
+      type: object
+      required: [payer_name, member_id, coverage_type]
+      properties:
+        coverage_type:
+          type: string
+          enum: [primary, secondary, tertiary]
+        payer_name: { type: string, example: Blue Shield of California }
+        payer_id:
+          { type: string, nullable: true, description: Standardized payer identifier if known. }
+        plan_name: { type: string, nullable: true }
+        member_id: { type: string }
+        group_number: { type: string, nullable: true }
+        effective_date: { type: string, format: date, nullable: true }
+        termination_date: { type: string, format: date, nullable: true }
+
+    # ---- Providers ----------------------------------------------------------
+    Provider:
+      type: object
+      required: [id, first_name, last_name, npi]
+      properties:
+        id: { type: string, example: prv_01HN8ZX1M4R6WPBFD8J0K1ZC7X, readOnly: true }
+        first_name: { type: string }
+        last_name: { type: string }
+        credentials: { type: string, example: 'MD' }
+        npi: { type: string, minLength: 10, maxLength: 10 }
+        tax_id: { type: string, nullable: true }
+        specialty: { type: string, example: 'Rheumatology' }
+        address: { $ref: '#/components/schemas/Address' }
+        phone: { type: string, nullable: true }
+        fax: { type: string, nullable: true }
+        created_at: { type: string, format: date-time, readOnly: true }
+        updated_at: { type: string, format: date-time, readOnly: true }
+
+    ProviderCreate:
+      allOf:
+        - $ref: '#/components/schemas/Provider'
+        - type: object
+          required: [first_name, last_name, npi]
+
+    ProviderUpdate:
+      type: object
+      properties:
+        credentials: { type: string }
+        specialty: { type: string }
+        address: { $ref: '#/components/schemas/Address' }
+        phone: { type: string, nullable: true }
+        fax: { type: string, nullable: true }
+
+    # ---- Documents ----------------------------------------------------------
+    Document:
+      type: object
+      required: [id, patient_id, document_type, filename, size_bytes, created_at]
+      properties:
+        id: { type: string, example: doc_01HN8ZX5D2W3AAB7PPKQN6V1CF, readOnly: true }
+        patient_id: { type: string }
+        document_type: { $ref: '#/components/schemas/DocumentType' }
+        filename: { type: string }
+        content_type: { type: string, example: application/pdf }
+        size_bytes: { type: integer }
+        case_assignments:
+          type: array
+          items:
+            type: object
+            properties:
+              case_id: { type: string }
+              case_type: { $ref: '#/components/schemas/CaseType' }
+              assigned_at: { type: string, format: date-time }
+        metadata:
+          type: object
+          additionalProperties: { type: string }
+        created_at: { type: string, format: date-time, readOnly: true }
+
+    # ---- Benefits investigations -------------------------------------------
+    BenefitsInvestigationStatus:
+      type: string
+      enum: [queued, in_progress, completed, failed]
+
+    BenefitsInvestigation:
+      type: object
+      required: [id, status, patient_id, medication, created_at]
+      properties:
+        id: { type: string, example: bi_01HN9001YZQ8SKE3GPXG0W6TM2, readOnly: true }
+        status: { $ref: '#/components/schemas/BenefitsInvestigationStatus' }
+        patient_id: { type: string }
+        provider_id: { type: string, nullable: true }
+        medication: { $ref: '#/components/schemas/MedicationRef' }
+        place_of_service:
+          type: string
+          enum: [office, home_infusion, specialty_pharmacy, hospital_outpatient, unknown]
+          nullable: true
+        result:
+          type: object
+          nullable: true
+          description: Present when `status` is `completed`.
+          properties:
+            coverage_active: { type: boolean }
+            pa_required: { type: boolean }
+            step_therapy_required: { type: boolean }
+            formulary_tier:
+              type: integer
+              nullable: true
+              description: Payer-reported formulary tier (1–5 typical). Null if not applicable.
+            estimated_patient_cost_share:
+              type: object
+              properties:
+                amount: { $ref: '#/components/schemas/Money' }
+                period:
+                  type: string
+                  enum: [per_fill, per_month, per_infusion, annual_oop_remaining]
+            effective_dates: { $ref: '#/components/schemas/DateRange' }
+            additional_findings:
+              type: object
+              additionalProperties: true
+              description: |
+                Freeform payer-specific fields. **Schema is not stable across payers.**
+                Documented per-payer in the partner portal where known. Partners must
+                treat unknown keys as optional.
+        failure_reason:
+          type: string
+          nullable: true
+          description: Present when `status` is `failed`. Never contains PHI.
+        created_at: { type: string, format: date-time, readOnly: true }
+        completed_at: { type: string, format: date-time, nullable: true, readOnly: true }
+
+    BenefitsInvestigationCreate:
+      type: object
+      required: [patient_id, medication]
+      properties:
+        patient_id: { type: string }
+        provider_id: { type: string, nullable: true }
+        medication: { $ref: '#/components/schemas/MedicationRef' }
+        place_of_service:
+          type: string
+          enum: [office, home_infusion, specialty_pharmacy, hospital_outpatient, unknown]
+
+    MedicationRef:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, example: Humira }
+        ndc: { type: string, nullable: true }
+        rxcui: { type: string, nullable: true }
+        strength: { type: string, nullable: true, example: '40 mg/0.4 mL' }
+        dose: { type: string, nullable: true, example: '40 mg subQ every other week' }
+        quantity: { type: string, nullable: true, example: '2 pens / 28 days' }
+        days_supply: { type: integer, nullable: true }
+
+    # ---- PA packets --------------------------------------------------------
+    PAPacketStatus:
+      type: string
+      enum: [generating, needs_input, ready, no_pa_required, cancelled]
+      description: |
+        - `generating` — data gathering, form fill, and packet assembly in progress.
+        - `needs_input` — Ruma is blocked on information the partner must supply (see `input_requests`).
+        - `ready` — packet is assembled and ready to submit.
+        - `no_pa_required` — benefits check determined no PA is required for this combination.
+        - `cancelled` — partner cancelled before submission.
+
+    PAPacket:
+      type: object
+      required: [id, status, patient_id, provider_id, medication, created_at]
+      properties:
+        id: { type: string, example: pap_01HN9010Z5J4VBGCZPQKA3NYKH, readOnly: true }
+        status: { $ref: '#/components/schemas/PAPacketStatus' }
+        sub_status:
+          type: string
+          nullable: true
+          description: |
+            Raw internal state for partners who want finer detail. **Not part of the stable
+            contract** — do not branch production logic on this. Use `status` for that.
+        patient_id: { type: string }
+        provider_id: { type: string }
+        medication: { $ref: '#/components/schemas/MedicationRef' }
+        diagnosis_codes:
+          type: array
+          items: { type: string, example: 'M05.79' }
+        payer:
+          type: object
+          properties:
+            name: { type: string }
+            payer_id: { type: string, nullable: true }
+            plan_name: { type: string, nullable: true }
+        benefits_investigation_id:
+          type: string
+          nullable: true
+          description: If generation was preceded by a benefits investigation, its ID.
+        input_requests:
+          type: array
+          description: Present when `status` is `needs_input`. Each item is a specific piece of missing info.
+          items:
+            type: object
+            properties:
+              request_id: { type: string }
+              kind:
+                type: string
+                enum: [clinical_detail, document_upload, plan_specific_question]
+              prompt: { type: string, description: Human-readable description. PHI-free. }
+              required_document_type: { $ref: '#/components/schemas/DocumentType' }
+              answer_options:
+                type: array
+                nullable: true
+                items: { type: string }
+        packet:
+          type: object
+          nullable: true
+          description: Present when `status` is `ready`.
+          properties:
+            document_id:
+              type: string
+              description: ID of the rendered PA PDF. Fetch with `/documents/{id}/download`.
+            page_count: { type: integer }
+            forms_used:
+              type: array
+              items:
+                type: object
+                properties:
+                  form_id: { type: string }
+                  form_name: { type: string }
+            attached_document_ids:
+              type: array
+              items: { type: string }
+        submission_method:
+          type: string
+          enum: [fax, portal, edi]
+          nullable: true
+          description: Determined during generation based on payer routing.
+        failure_reason: { type: string, nullable: true }
+        created_at: { type: string, format: date-time, readOnly: true }
+        updated_at: { type: string, format: date-time, readOnly: true }
+
+    PAPacketCreate:
+      type: object
+      required: [patient_id, provider_id, medication, diagnosis_codes]
+      properties:
+        patient_id: { type: string }
+        provider_id: { type: string }
+        medication: { $ref: '#/components/schemas/MedicationRef' }
+        diagnosis_codes:
+          type: array
+          items: { type: string }
+          minItems: 1
+        benefits_investigation_id:
+          type: string
+          nullable: true
+          description: Optional — reuse an existing BI rather than running a new one.
+        document_ids:
+          type: array
+          items: { type: string }
+          description: Clinical documents to attach to the packet.
+        is_urgent:
+          type: boolean
+          default: false
+
+    PAPacketUpdate:
+      type: object
+      description: Answer `input_requests` the packet is waiting on.
+      properties:
+        answers:
+          type: array
+          items:
+            type: object
+            required: [request_id]
+            properties:
+              request_id: { type: string }
+              answer: { type: string }
+              document_id: { type: string }
+        additional_document_ids:
+          type: array
+          items: { type: string }
+
+    # ---- PA submissions ----------------------------------------------------
+    PASubmissionStatus:
+      type: string
+      enum:
+        - submitting
+        - submitted
+        - pending_payer
+        - needs_more_info
+        - approved
+        - denied
+        - appealing
+        - expired
+      description: |
+        - `submitting` — outbound submission in flight.
+        - `submitted` — payer confirmed receipt (fax ack, portal confirmation, or EDI 278 response).
+        - `pending_payer` — payer is reviewing.
+        - `needs_more_info` — payer requested additional info. See `payer_correspondence`.
+        - `approved` / `denied` — terminal for this submission.
+        - `appealing` — a related appeal is in progress (see `appeal_id`).
+        - `expired` — approval window lapsed.
+
+    PASubmission:
+      type: object
+      required: [id, status, pa_packet_id, created_at]
+      properties:
+        id: { type: string, example: pas_01HN903Y6PQVRNWMHH8AV3F8GG, readOnly: true }
+        status: { $ref: '#/components/schemas/PASubmissionStatus' }
+        sub_status:
+          { type: string, nullable: true, description: Non-contract — see `PAPacket.sub_status`. }
+        pa_packet_id: { type: string }
+        submission_method:
+          type: string
+          enum: [fax, portal, edi]
+        payer_reference_number:
+          type: string
+          nullable: true
+          description: Payer-issued case / authorization number once available.
+        submitted_at: { type: string, format: date-time, nullable: true, readOnly: true }
+        decision:
+          type: object
+          nullable: true
+          description: Present when `status` is `approved` or `denied`.
+          properties:
+            outcome:
+              type: string
+              enum: [approved, denied]
+            authorized_quantity: { type: string, nullable: true }
+            authorized_duration: { type: string, nullable: true }
+            effective_dates: { $ref: '#/components/schemas/DateRange' }
+            denial_reason_codes:
+              type: array
+              nullable: true
+              items: { type: string }
+            denial_summary:
+              type: string
+              nullable: true
+              description: Plain-language summary. PHI-minimized.
+            decision_document_id: { type: string, nullable: true }
+        payer_correspondence:
+          type: array
+          description: Any letters, faxes, or portal messages received from the payer.
+          items:
+            type: object
+            properties:
+              received_at: { type: string, format: date-time }
+              kind:
+                type: string
+                enum: [approval_letter, denial_letter, request_for_info, status_update]
+              document_id: { type: string, nullable: true }
+        appeal_id: { type: string, nullable: true }
+        created_at: { type: string, format: date-time, readOnly: true }
+        updated_at: { type: string, format: date-time, readOnly: true }
+
+    PASubmissionCreate:
+      type: object
+      required: [pa_packet_id]
+      properties:
+        pa_packet_id: { type: string }
+        override_submission_method:
+          type: string
+          enum: [fax, portal, edi]
+          description: Rare — overrides Ruma's auto-selected method. Requires partner permission.
+
+    # ---- Appeals -----------------------------------------------------------
+    AppealStatus:
+      type: string
+      enum:
+        - generating
+        - needs_input
+        - ready
+        - submitting
+        - submitted
+        - pending_payer
+        - approved
+        - denied
+
+    Appeal:
+      type: object
+      required: [id, status, pa_submission_id, created_at]
+      properties:
+        id: { type: string, example: apl_01HN9052KTXM7AB4NNE9V1Z4QP, readOnly: true }
+        status: { $ref: '#/components/schemas/AppealStatus' }
+        pa_submission_id: { type: string }
+        source_document_ids:
+          type: array
+          items: { type: string }
+          description: Documents used as evidence for the appeal.
+        packet:
+          type: object
+          nullable: true
+          properties:
+            document_id: { type: string }
+            page_count: { type: integer }
+        decision:
+          type: object
+          nullable: true
+          properties:
+            outcome: { type: string, enum: [approved, denied] }
+            decision_document_id: { type: string, nullable: true }
+            decided_at: { type: string, format: date-time }
+        input_requests:
+          type: array
+          items: { $ref: '#/components/schemas/PAPacket/properties/input_requests/items' }
+        created_at: { type: string, format: date-time, readOnly: true }
+        updated_at: { type: string, format: date-time, readOnly: true }
+
+    AppealCreate:
+      type: object
+      required: [pa_submission_id]
+      properties:
+        pa_submission_id: { type: string }
+        document_ids:
+          type: array
+          items: { type: string }
+          description: |
+            If provided, **replaces** the document set — appeal uses only these documents.
+            Mutually exclusive with `additional_document_ids`.
+        additional_document_ids:
+          type: array
+          items: { type: string }
+          description: Adds to the documents already on the denied submission.

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "Ruma",
+  "colors": {
+    "primary": "#1f6feb",
+    "light": "#4d8df6",
+    "dark": "#1f6feb"
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get started",
+            "pages": ["index", "getting-started"]
+          },
+          {
+            "group": "Guides",
+            "pages": ["guides/prior-auth-workflow"]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "openapi": "api-reference/openapi-v1.yaml"
+      }
+    ]
+  },
+  "navbar": {
+    "primary": {
+      "type": "button",
+      "label": "Sign in",
+      "href": "https://app.rumacare.com"
+    }
+  },
+  "footer": {
+    "socials": {
+      "website": "https://www.rumacare.com"
+    }
+  }
+}
